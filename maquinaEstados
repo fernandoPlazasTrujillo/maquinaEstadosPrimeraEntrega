@@ -1,0 +1,421 @@
+/*
+maquina de estados controlada por teclado , inicio a monLuz con teclado, timers automaticos, boton funcional 
+las salidas son solo texto
+*/
+
+#include "StateMachineLib.h"
+#include "AsyncTaskLib.h"
+#include "DHT.h"
+
+
+#define PIN_BOTON 4
+
+#define PIN_LUZ 34
+
+#define DHTPIN 27
+#define DHTTYPE DHT11
+
+#define PIN_IR 25
+
+#define LED_ROJO 21
+#define LED_VERDE 19
+#define LED_AZUL 18
+
+bool estadoAnteriorBoton = HIGH;
+
+bool estadoVerde = false;
+bool estadoAzul = false;
+bool estadoRojo = false;
+
+DHT dht(DHTPIN, DHTTYPE);
+
+// State Alias
+enum State
+{
+	inicio = 0,
+	monLuz = 1,
+	monHumedad = 2,
+	monTemperatura = 3,
+	alerta = 4,
+	alarma = 5
+};
+
+// Input Alias
+enum Input
+{
+	unknown          = 0,
+	sensorInfrarrojo = 1,
+	boton            = 2,
+	luz              = 3,
+	humedad          = 4,
+	tiempo           = 5,
+	temperatura      = 6,
+	intentos         = 7
+};
+
+int contadorIntentos = 0;
+
+// Create new StateMachine
+StateMachine stateMachine(6, 11);
+
+// Stores last user input
+Input input;
+
+AsyncTask tareaBoton(50, true, []()
+{
+	bool estadoActual = digitalRead(PIN_BOTON);
+
+	// detectar flanco de bajada (1 -> 0)
+	if(estadoAnteriorBoton == HIGH && estadoActual == LOW)
+	{
+		input = Input::boton;
+	}
+
+	estadoAnteriorBoton = estadoActual;
+});
+
+AsyncTask tareaTiempo4(10000, false, []()
+{
+	input = Input::tiempo;
+	Serial.println("tiempo terminado");
+});
+
+AsyncTask tareaTiempo3(10000, false, []()
+{
+	input = Input::tiempo;
+	Serial.println("tiempo terminado");
+});
+
+AsyncTask tareaTiempo6(10000, false, []()
+{
+	input = Input::tiempo;
+	Serial.println("tiempo terminado");
+});
+
+AsyncTask tareaLuz(1000, true, []()
+{
+	int valorLuz = analogRead(PIN_LUZ);
+
+	Serial.print("Luz (ADC): ");
+	Serial.println(valorLuz);
+
+	// umbral de oscuridad (ajustable)
+	if(valorLuz < 60)
+	{
+		input = Input::luz;
+	}
+});
+
+AsyncTask tareaTemperatura(2000, true, []()
+{
+	float t = dht.readTemperature();
+
+	if(isnan(t))
+	{
+		Serial.println("Error leyendo temperatura");
+		return;
+	}
+
+	Serial.print("Temperatura: ");
+	Serial.println(t);
+
+	// umbral de temperatura (ajústalo)
+	if(t > 25)
+	{
+		input = Input::temperatura;
+	}
+});
+
+AsyncTask tareaHumedad(2000, true, []()
+{
+	float h = dht.readHumidity();
+
+	if(isnan(h))
+	{
+		Serial.println("Error leyendo humedad");
+		return;
+	}
+
+	Serial.print("Humedad: ");
+	Serial.println(h);
+
+	// umbral de humedad (ajústalo)
+	if(h > 70)
+	{
+		input = Input::humedad;
+	}
+});
+
+AsyncTask tareaSensorIR(100, true, []()
+{
+	bool estadoIR = digitalRead(PIN_IR);
+
+	
+	if(estadoIR == LOW)
+	{
+		Serial.println("Objeto detectado por sensor infrarrojo");
+		input = Input::sensorInfrarrojo;
+	}
+});
+
+AsyncTask tareaLedVerde(500, true, []()
+{
+	estadoVerde = !estadoVerde;
+
+	digitalWrite(LED_VERDE, estadoVerde);
+	digitalWrite(LED_ROJO, LOW);
+	digitalWrite(LED_AZUL, LOW);
+});
+
+AsyncTask tareaLedAzul(300, false, []()
+{
+	estadoAzul = !estadoAzul;
+
+	digitalWrite(LED_AZUL, estadoAzul);
+	digitalWrite(LED_VERDE, LOW);
+	digitalWrite(LED_ROJO, LOW);
+
+	if(estadoAzul)
+		tareaLedAzul.SetIntervalMillis(300);
+	else
+		tareaLedAzul.SetIntervalMillis(900);
+
+	tareaLedAzul.Start();
+});
+
+AsyncTask tareaLedRojo(100, false, []()
+{
+	estadoRojo = !estadoRojo;
+
+	digitalWrite(LED_ROJO, estadoRojo);
+	digitalWrite(LED_VERDE, LOW);
+	digitalWrite(LED_AZUL, LOW);
+
+	if(estadoRojo)
+		tareaLedRojo.SetIntervalMillis(100);
+	else
+		tareaLedRojo.SetIntervalMillis(300);
+
+	tareaLedRojo.Start();
+});
+
+
+// Setup the State Machine
+void setupStateMachine()
+{
+	// Add transitions
+	stateMachine.AddTransition(inicio, monLuz, []() { return input == sensorInfrarrojo; });
+
+	stateMachine.AddTransition(monLuz, monTemperatura, []() { return input == tiempo; });
+	stateMachine.AddTransition(monLuz, alerta, []() { return input == luz; });
+	stateMachine.AddTransition(monLuz, monHumedad, []() { return input == boton; });
+
+	stateMachine.AddTransition(monHumedad, monLuz, []() { return input == tiempo; });
+	stateMachine.AddTransition(monHumedad, alerta, []() { return input == humedad; });
+	
+	stateMachine.AddTransition(monTemperatura, monLuz, []() { return input == tiempo; });
+	stateMachine.AddTransition(monTemperatura, alerta, []() { return input == temperatura; });
+
+	stateMachine.AddTransition(alerta, monLuz, []() { return input == tiempo; });
+	stateMachine.AddTransition(alerta, alarma, []() { return input == intentos; });
+	
+	stateMachine.AddTransition(alarma, inicio, []() { return input == boton; });
+	
+	
+	// Add actions
+	stateMachine.SetOnEntering(inicio,         outputInicio);
+	stateMachine.SetOnEntering(monLuz,         outputMonLuz);
+	stateMachine.SetOnEntering(monHumedad,     outputMonHumedad);
+	stateMachine.SetOnEntering(monTemperatura, outputMonTemperatura);
+	stateMachine.SetOnEntering(alerta,         outputAlerta);
+	stateMachine.SetOnEntering(alarma,         outputAlarma);
+	
+
+	stateMachine.SetOnLeaving(inicio,        []() {Serial.println("saliendo de inicio"); tareaSensorIR.Stop(); tareaLedVerde.Stop(); apagarLeds(); });
+	stateMachine.SetOnLeaving(monLuz,        []() {Serial.println("saliendo de monitoreo de luz"); tareaBoton.Stop();	tareaLuz.Stop(); });
+	stateMachine.SetOnLeaving(monHumedad,    []() {Serial.println("saliendo de monitoreo de humedad"); tareaTiempo4.Stop(); tareaHumedad.Stop(); });
+	stateMachine.SetOnLeaving(monTemperatura,[]() {Serial.println("saliendo de monitoreo de temperatura");tareaTiempo6.Stop(); tareaTemperatura.Stop(); });
+	stateMachine.SetOnLeaving(alerta,        []() {Serial.println("saliendo de alerta"); tareaLedAzul.Stop(); apagarLeds(); });
+	stateMachine.SetOnLeaving(alarma,        []() {Serial.println("saliendo de alarma"); tareaLedRojo.Stop(); apagarLeds(); });
+}
+
+void setup() 
+{
+	Serial.begin(9600);
+
+	dht.begin();
+
+	pinMode(PIN_BOTON, INPUT);
+	pinMode(PIN_LUZ, INPUT);
+	pinMode(PIN_IR, INPUT);
+
+	pinMode(LED_ROJO, OUTPUT);
+	pinMode(LED_VERDE, OUTPUT);
+	pinMode(LED_AZUL, OUTPUT);
+
+	Serial.println("Starting State Machine...");
+	setupStateMachine();	
+	Serial.println("Start Machine Started");
+
+	// Initial state
+	stateMachine.SetState(inicio, false, true);
+}
+
+void loop() 
+{
+
+	tareaBoton.Update();
+	tareaTiempo4.Update();
+	tareaTiempo3.Update();
+	tareaTiempo6.Update();
+
+	tareaLuz.Update();
+	tareaTemperatura.Update();
+	tareaHumedad.Update();
+	tareaSensorIR.Update();
+
+	tareaLedVerde.Update();
+	tareaLedAzul.Update();
+	tareaLedRojo.Update();
+	
+	Input teclado = static_cast<Input>(readInput());
+
+	if(teclado != unknown)
+	{
+		input = teclado;
+	}
+
+	stateMachine.Update();
+}
+
+// Auxiliar function that reads the user input
+int readInput()
+{
+	Input currentInput = Input::unknown;
+
+	if (Serial.available())
+	{
+		char incomingChar = Serial.read();
+
+		switch (incomingChar)
+		{
+			case 'I': currentInput = Input::sensorInfrarrojo; break;
+			case 'B': currentInput = Input::boton; break;
+			case 'L': currentInput = Input::luz; break;
+			case 'H': currentInput = Input::humedad; break;
+			case 'T': currentInput = Input::tiempo; break;
+			case 'P': currentInput = Input::temperatura; break;
+			case 'N': currentInput = Input::intentos; break;
+			default: break;
+		}
+	}
+
+	return currentInput;
+}
+
+// Auxiliar output functions that show the state debug
+void outputInicio()
+{
+	input = Input::unknown;
+
+	contadorIntentos = 0;
+
+	Serial.println("*********inicio**************");
+	Serial.println("led verde 500on 500off");
+
+	tareaSensorIR.Start();
+
+	tareaLedVerde.Start();
+}
+
+void outputMonLuz()
+{
+	input = Input::unknown;
+
+	Serial.println("*********monitoreo de luz**************");
+	Serial.println("nivel de luz");
+
+	tareaTiempo3.Start();
+
+	estadoAnteriorBoton = digitalRead(PIN_BOTON);
+	tareaBoton.Start();
+
+	tareaLuz.Start();
+}
+
+void outputMonHumedad()
+{
+	input = Input::unknown;
+
+	Serial.println("*********monitoreo de humedad**************");
+	Serial.println("porcentaje de humedad");
+
+	tareaTiempo4.Start();
+
+	tareaHumedad.Start();
+	
+}
+
+void outputMonTemperatura()
+{
+	input = Input::unknown;
+
+	Serial.println("*********monitoreo de temperatura**************");
+	Serial.println("grados de temperatura");
+
+	tareaTiempo6.Start();
+
+	tareaTemperatura.Start();
+}
+
+void outputAlerta()
+{
+	input = Input::unknown;
+
+	contadorIntentos++;
+
+	Serial.println("*********estado de alerta**************");
+	Serial.print("Intento numero: ");
+	Serial.println(contadorIntentos);
+
+	Serial.println("led azul 300on 900off");
+
+	tareaLedAzul.Start();
+
+	if(contadorIntentos >= 3)
+	{
+			Serial.println("3 intentos alcanzados -> ALARMA");
+
+			tareaTiempo4.Stop();
+			input = Input::intentos;
+
+			return;
+	}
+
+	tareaTiempo4.Start();
+
+}
+
+void outputAlarma()
+{
+	input = Input::unknown;
+	
+	tareaTiempo3.Stop();
+	tareaTiempo4.Stop();
+	tareaTiempo6.Stop();
+
+	Serial.println("*********estado de alarma**************");
+	Serial.println("led rojo 100on 300off");
+
+	tareaLedRojo.Start();
+
+	estadoAnteriorBoton = digitalRead(PIN_BOTON);
+	tareaBoton.Start();
+}
+
+void apagarLeds()
+{
+	digitalWrite(LED_ROJO, LOW);
+	digitalWrite(LED_VERDE, LOW);
+	digitalWrite(LED_AZUL, LOW);
+}
